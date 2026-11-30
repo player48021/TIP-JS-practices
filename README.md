@@ -20,6 +20,8 @@
 - [Практическая работа 10](./practice-10/README.md) — CRUD на Express и интеграция с React
 - [Практическая работа 11](./practice-11/README.md) — схема PostgreSQL и SQL-запросы
 - [Практическая работа 12](./practice-12/README.md) — подключение Express API к PostgreSQL
+- [Практическая работа 13](./practice-13/README.md) — автоматизированные проверки API и PostgreSQL
+- [Практическая работа 14](./practice-14/README.md) — релиз, Docker Compose, healthcheck и CI
 
 ## Общие замечания
 

@@ -1,0 +1,101 @@
+name: Quality
+
+on:
+  push:
+    paths:
+      - 'practice-13/**'
+      - 'practice-14/**'
+      - '.github/workflows/quality.yml'
+  pull_request:
+    paths:
+      - 'practice-13/**'
+      - 'practice-14/**'
+      - '.github/workflows/quality.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: tip_tasks_test
+          POSTGRES_USER: tip_app
+          POSTGRES_PASSWORD: ci_database_only
+        options: >-
+          --health-cmd "pg_isready -U tip_app -d tip_tasks_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+        ports:
+          - 5432:5432
+    env:
+      DATABASE_URL: postgresql://tip_app:ci_database_only@127.0.0.1:5432/tip_tasks_test
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            practice-13/package-lock.json
+            practice-14/package-lock.json
+      - name: Check P13
+        working-directory: practice-13
+        run: |
+          npm ci
+          npm run quality
+      - name: Check P14 against PostgreSQL
+        working-directory: practice-14
+        run: |
+          npm ci
+          npm run release:check
+      - name: Check P13 against PostgreSQL
+        working-directory: practice-13
+        run: npm run test:db
+
+  compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: practice-14
+    env:
+      POSTGRES_PASSWORD: ci_compose_only
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Build and start API and PostgreSQL
+        run: docker compose up --build --wait --wait-timeout 120
+      - name: Show active containers
+        run: |
+          docker ps --filter label=com.docker.compose.project=practice-14
+          docker compose ps
+          test "$(docker compose ps --status running --services | wc -l)" -eq 2
+      - name: Check container health and structured log
+        run: |
+          npm run smoke
+          curl --fail --silent --show-error -H 'X-Request-Id: kr5-ci-health' http://127.0.0.1:5505/api/health | tee "$RUNNER_TEMP/kr5-health.json"
+          printf '\n'
+          node -e 'const assert = require("node:assert/strict"); const data = require(process.argv[1]).data; assert.equal(data.status, "ok"); assert.ok(data.uptimeSeconds >= 0 && data.memory.rssBytes > 0)' "$RUNNER_TEMP/kr5-health.json"
+          docker compose logs --no-log-prefix api | grep '"requestId":"kr5-ci-health"'
+          test "$(docker compose exec -T api id -u)" -ne 0
+      - name: Check persistence across an API restart
+        run: |
+          curl --fail --silent --show-error -H 'Content-Type: application/json' --data '{"title":"CI persistence","priority":"medium","categoryId":2}' http://127.0.0.1:5505/api/tasks > "$RUNNER_TEMP/kr5-task.json"
+          task_id="$(node -p 'require(process.argv[1]).data.id' "$RUNNER_TEMP/kr5-task.json")"
+          docker compose restart api
+          curl --retry 12 --retry-all-errors --retry-delay 2 --fail --silent --show-error "http://127.0.0.1:5505/api/tasks/$task_id" | grep 'CI persistence'
+      - name: Print failing container logs
+        if: failure()
+        run: docker compose logs --tail=80
+      - name: Shut down isolated CI services
+        if: always()
+        run: docker compose down --volumes
